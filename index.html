@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>SteadyZoom</title>
+<meta name="claude:search" content="SteadyZoom is a camera app that steadies shaky video and photos at long zoom. It shows a live viewfinder with a zoom slider, a stabilisation strength control, a photo button that keeps the sharpest of several frames, and a video recorder. Similar in spirit to outdoor and spotting-scope camera apps.">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>
+:root{--bg:#000;--fg:#fff;--mut:#ffffffb0;--acc:#4ade80;--rec:#ef4444;--chip:#00000099;box-sizing:border-box}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,Segoe UI,sans-serif;overflow:hidden}
+body{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+#cv{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+#vid{display:none}
+.top{position:absolute;top:calc(env(safe-area-inset-top,0px) + 10px);left:10px;right:10px;display:flex;justify-content:space-between;gap:8px}
+.chip{background:var(--chip);border-radius:999px;padding:6px 12px;font-size:13px;border:0;color:var(--fg)}
+.chip.on{color:var(--acc);outline:1px solid var(--acc)}
+.bar{position:absolute;left:0;right:0;bottom:0;padding:12px 16px calc(env(safe-area-inset-bottom,0px) + 14px);background:linear-gradient(transparent,#000000cc 35%);display:flex;flex-direction:column;gap:10px}
+.row{display:flex;align-items:center;gap:10px;font-size:13px;color:var(--mut)}
+.row input{flex:1;accent-color:var(--acc)}
+.row b{min-width:44px;text-align:right;color:var(--fg)}
+.shutter{display:flex;justify-content:space-around;align-items:center;margin-top:2px}
+.btn{width:68px;height:68px;border-radius:50%;border:4px solid #fff;background:#fff;color:#000;font-size:12px;font-weight:600}
+.btn.vid{background:var(--rec);border-color:#fff;color:#fff}
+.btn.vid.rec{border-radius:18px;animation:p 1s infinite}
+@keyframes p{50%{opacity:.6}}
+.side{width:54px;height:54px;border-radius:50%;border:0;background:#ffffff22;color:var(--fg);font-size:12px}
+#start,#gal{position:absolute;inset:0;background:#000d;display:none;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
+#start{display:flex;background:#000}
+#start h1{margin:0;font-size:28px}#start p{max-width:340px;color:var(--mut);margin:0;font-size:14px;line-height:1.5}
+.go{background:var(--acc);color:#000;border:0;border-radius:999px;padding:14px 32px;font-size:16px;font-weight:700}
+#gal{justify-content:flex-start;align-items:stretch;overflow:auto;padding-top:calc(env(safe-area-inset-top,0px) + 56px);text-align:left}
+#gal .item{background:#111;border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:6px}
+#gal img,#gal video{width:100%;border-radius:8px;max-height:60vh;object-fit:contain;background:#000}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+small{color:var(--mut)}
+</style>
+</head>
+<body>
+<video id="vid" playsinline muted></video>
+<canvas id="cv"></canvas>
+<div id="flash"></div>
+
+<div class="top">
+  <span class="chip" id="zl">1.0×</span>
+  <span class="chip on" id="st">Stabilised</span>
+  <button class="chip" id="gb">Gallery (0)</button>
+</div>
+
+<div class="bar">
+  <div class="row">Zoom <input id="zoom" type="range" min="1" max="15" step="0.1" value="1"><b id="zv">1.0×</b></div>
+  <div class="row">Steady <input id="str" type="range" min="0" max="95" step="1" value="70"><b id="sv">70%</b></div>
+  <div class="shutter">
+    <button class="side" id="tg">Stab on</button>
+    <button class="btn" id="ph">Photo</button>
+    <button class="btn vid" id="rc">Rec</button>
+  </div>
+</div>
+
+<div id="start">
+  <h1>SteadyZoom</h1>
+  <p>Steadier video and photos at long zoom. Hold your phone or rest it on something, raise the zoom, and the app smooths out hand shake. Photos pick the sharpest of several frames.</p>
+  <button class="go" id="go">Start camera</button>
+  <small id="msg"></small>
+</div>
+
+<div id="gal"><button class="chip" id="gc" style="position:absolute;top:calc(env(safe-area-inset-top,0px) + 12px);right:12px">Close</button><div id="items" style="display:flex;flex-direction:column;gap:12px"></div><small>Tip: press and hold a photo or video to save it, or use Share.</small></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('cv'),ctx=cv.getContext('2d'),vid=$('vid');
+const sm=document.createElement('canvas');sm.width=96;sm.height=72;
+const sx=sm.getContext('2d',{willReadFrequently:true});
+const sh=document.createElement('canvas');sh.width=160;sh.height=120;
+const shx=sh.getContext('2d',{willReadFrequently:true});
+const tc=document.createElement('canvas'),tcx=tc.getContext('2d');
+let track=null,zoom=1,hw=1,stab=true,strength=.7,prev=null;
+let P={x:0,y:0},S={x:0,y:0},burst=null,rec=null,chunks=[],count=0,t0=0;
+
+async function start(){
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:'environment'},width:{ideal:1920},height:{ideal:1080}},audio:false});
+    track=stream.getVideoTracks()[0];vid.srcObject=stream;await vid.play();
+    await new Promise(r=>{if(vid.videoWidth)r();else vid.onloadedmetadata=r});
+    const k=Math.min(1,1280/Math.max(vid.videoWidth,vid.videoHeight));
+    cv.width=Math.round(vid.videoWidth*k);cv.height=Math.round(vid.videoHeight*k);
+    $('start').style.display='none';setZoom(1);requestAnimationFrame(loop);
+  }catch(e){$('msg').textContent='Camera unavailable: '+(e.message||e)+'. Allow camera access and try again.'}
+}
+
+function setZoom(z){
+  zoom=z;hw=1;
+  try{const c=track.getCapabilities&&track.getCapabilities();
+    if(c&&c.zoom){hw=Math.min(z,c.zoom.max);track.applyConstraints({advanced:[{zoom:hw}]}).catch(()=>{hw=1})}}catch(e){hw=1}
+  prev=null;P={x:0,y:0};S={x:0,y:0};
+  $('zv').textContent=$('zl').textContent=z.toFixed(1)+'×';
+}
+
+function estimate(g,p){
+  let best=1e12,bx=0,by=0,s0=0;
+  for(let dy=-6;dy<=6;dy++)for(let dx=-6;dx<=6;dx++){
+    let s=0;
+    for(let y=12;y<60;y+=2){const a=y*96,b=(y+dy)*96+dx;
+      for(let x=16;x<80;x+=2)s+=Math.abs(p[a+x]-g[b+x]);}
+    if(!dx&&!dy)s0=s;
+    if(s<best){best=s;bx=dx;by=dy}
+  }
+  return s0<=best*1.03?[0,0]:[bx,by];
+}
+
+function sharp(){
+  shx.drawImage(cv,0,0,160,120);
+  const d=shx.getImageData(0,0,160,120).data;let s=0;
+  for(let i=0;i<d.length-4*161;i+=4){s+=Math.abs(d[i+1]-d[i+5])+Math.abs(d[i+1]-d[i+4*160+1])}
+  return s;
+}
+
+function loop(){
+  if(vid.readyState>=2){
+    const vw=vid.videoWidth,vh=vid.videoHeight;
+    const dz=zoom/hw*(stab?1.1:1);
+    const w=vw/dz,h=vh/dz,cx=vw/2,cy=vh/2,mx=(vw-w)/2,my=(vh-h)/2;
+    let ox=0,oy=0;
+    if(stab){
+      sx.drawImage(vid,cx-w/2,cy-h/2,w,h,0,0,96,72);
+      const d=sx.getImageData(0,0,96,72).data,g=new Uint8Array(6912);
+      for(let i=0;i<6912;i++)g[i]=d[i*4+1];
+      if(prev){const m=estimate(g,prev);P.x+=m[0]*w/96;P.y+=m[1]*h/72}
+      prev=g;
+      const a=1-strength;
+      S.x+=(P.x-S.x)*a;S.y+=(P.y-S.y)*a;
+      ox=Math.max(-mx,Math.min(mx,P.x-S.x));oy=Math.max(-my,Math.min(my,P.y-S.y));
+      S.x=P.x-ox;S.y=P.y-oy;
+    }
+    ctx.drawImage(vid,cx-w/2+ox,cy-h/2+oy,w,h,0,0,cv.width,cv.height);
+    if(burst){
+      const sc=sharp();
+      if(sc>burst.best){burst.best=sc;tc.width=cv.width;tc.height=cv.height;tcx.drawImage(cv,0,0)}
+      if(++burst.n>=6){burst=null;tc.toBlob(b=>add('img',b),'image/jpeg',.95)}
+    }
+  }
+  if(rec)$('rc').textContent=Math.floor((Date.now()-t0)/1000)+'s';
+  requestAnimationFrame(loop);
+}
+
+function add(kind,blob){
+  const url=URL.createObjectURL(blob),el=document.createElement(kind==='img'?'img':'video');
+  el.src=url;if(kind!=='img'){el.controls=true;el.playsInline=true}
+  const box=document.createElement('div');box.className='item';box.appendChild(el);
+  const ext=kind==='img'?'jpg':(blob.type.includes('mp4')?'mp4':'webm');
+  const file=new File([blob],'steadyzoom-'+Date.now()+'.'+ext,{type:blob.type});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    const b=document.createElement('button');b.className='chip';b.textContent='Share / save';
+    b.onclick=()=>navigator.share({files:[file]}).catch(()=>{});box.appendChild(b);
+  }
+  $('items').prepend(box);$('gb').textContent='Gallery ('+(++count)+')';
+}
+
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+$('go').onclick=start;
+$('zoom').oninput=e=>setZoom(+e.target.value);
+$('str').oninput=e=>{strength=e.target.value/100;$('sv').textContent=e.target.value+'%'};
+$('tg').onclick=()=>{stab=!stab;prev=null;P={x:0,y:0};S={x:0,y:0};
+  $('tg').textContent=stab?'Stab on':'Stab off';$('st').textContent=stab?'Stabilised':'Raw';$('st').classList.toggle('on',stab)};
+$('ph').onclick=()=>{burst={n:0,best:-1};const f=$('flash');f.style.opacity=.7;setTimeout(()=>f.style.opacity=0,120)};
+$('rc').onclick=()=>{
+  if(rec){rec.stop();return}
+  if(!window.MediaRecorder){alert('Recording is not supported in this browser.');return}
+  const mt=['video/mp4','video/webm;codecs=vp9','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))||'';
+  chunks=[];rec=new MediaRecorder(cv.captureStream(30),mt?{mimeType:mt,videoBitsPerSecond:8e6}:{});
+  rec.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+  rec.onstop=()=>{add('video',new Blob(chunks,{type:rec.mimeType||'video/webm'}));rec=null;$('rc').classList.remove('rec');$('rc').textContent='Rec'};
+  rec.start();t0=Date.now();$('rc').classList.add('rec');
+};
+$('gb').onclick=()=>$('gal').style.display='flex';
+$('gc').onclick=()=>$('gal').style.display='none';
+</script>
+</body>
+</html>
